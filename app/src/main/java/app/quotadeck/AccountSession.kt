@@ -6,11 +6,11 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
-// Only this origin's modern cookie-backed protocol has been verified. Manual bearer-only
-// accounts, API keys and legacy New API sessions keep their existing request behavior.
+// Exact HTTPS origins with the verified refresh endpoint and response contract only.
+// Keep host matching strict; arbitrary custom domains must retain legacy behavior.
 internal fun isCookieSessionOrigin(url: String): Boolean = runCatching {
  val uri=URI(url)
- uri.scheme=="https" && uri.host.equals("wkapi.pro",true) && uri.userInfo==null &&
+ uri.scheme=="https" && uri.host.lowercase() in setOf("wkapi.pro","x.aiwkapi.com") && uri.userInfo==null &&
   (uri.port==-1 || uri.port==443) && uri.path.orEmpty() in listOf("","/") && uri.query==null && uri.fragment==null
 }.getOrDefault(false)
 internal fun supportsSessionRenewal(site: Site): Boolean =

@@ -64,6 +64,14 @@ class AccountSessionTest {
   }
   assertTrue(supportsSessionRenewal(site.copy(account=false,subscription=true)))
  }
+ @Test fun supportsExactXAiWkApiCookieSessionOriginOnly() {
+  val xSite=site.copy(url="https://x.aiwkapi.com")
+  assertTrue(isCookieSessionOrigin(xSite.url))
+  assertTrue(supportsSessionRenewal(xSite))
+  assertTrue(isCookieSessionOrigin("https://X.AIWKAPI.COM/"))
+  listOf("https://evil.x.aiwkapi.com","https://x.aiwkapi.com.evil.test","http://x.aiwkapi.com","https://x.aiwkapi.com:444","https://x.aiwkapi.com/path")
+   .forEach { assertFalse(isCookieSessionOrigin(it)) }
+ }
  @Test fun refreshMaySupplyMissingUserIdButCannotChangeAccount() {
   assertEquals("7",parseSessionRenewal(site.copy(userId=""),response()).userId)
   fails { parseSessionRenewal(site,response(id=8)) }

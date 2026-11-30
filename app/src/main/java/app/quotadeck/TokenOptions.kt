@@ -51,9 +51,12 @@ import org.json.JSONObject
    if(selectedGroup=="auto" && detail?.optJSONArray("auto_groups")?.length()?.let { it>0 }==true) Secondary("原自动路由顺序："+(0 until detail.getJSONArray("auto_groups").length()).joinToString(" → ") { detail.getJSONArray("auto_groups").getString(it) })
    val entries=(listOf(TokenGroup("","默认 · 跟随用户分组"))+groups+if(selectedGroup.isNotEmpty() && groups.none { it.value==selectedGroup }) listOf(TokenGroup(selectedGroup,"$selectedGroup · 原值，当前列表未返回")) else emptyList()).distinctBy { it.value }.filter { it.label.contains(search,true) || it.value.contains(search,true) }
    entries.forEach { g ->
+    val title=if(g.value=="auto") "auto · 继承全局自动分组" else g.label+if(g.value.isNotEmpty() && g.label!=g.value) " (${g.value})" else ""
     DropdownMenuItem(enabled=enabled,onClick={if(g.value==selectedGroup) onDismiss() else onGroup(g.value)},
      leadingIcon={RadioButton(selectedGroup==g.value,onClick=null,enabled=enabled)},
-     text={Text(if(g.value=="auto") "auto · 继承全局自动分组" else g.label+if(g.value.isNotEmpty() && g.label!=g.value) " (${g.value})" else "")})
+     text={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+      Text(title,Modifier.weight(1f)); g.ratio?.let { Text("消耗倍率 $it",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.secondary) }
+     }})
    }
    Secondary("点选分组立即保存；保持当前分组将保留原自动路由配置。")
   } else {

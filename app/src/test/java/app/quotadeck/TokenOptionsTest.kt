@@ -12,6 +12,13 @@ class TokenOptionsTest {
   val groups=TokenApi.parseGroups("""{"success":true,"data":{"vip":{"desc":"VIP group","raw_desc":"raw"},"default":{"desc":"","raw_desc":"Raw default"},"auto":{}}}""").associate { it.value to it.label }
   assertEquals(mapOf("vip" to "VIP group","default" to "Raw default","auto" to "auto"),groups)
  }
+ @Test fun groupRatiosAreReadFromUserGroupsAndAutoHasNoNumericRatio() {
+  val groups=TokenApi.parseGroups("""{"success":true,"data":{"vip":{"desc":"VIP","ratio":0.75},"default":{"desc":"Default","ratio":1},"auto":{"desc":"Auto","ratio":"auto"},"bad":{"ratio":"NaN"}}}""").associateBy { it.value }
+  assertEquals("0.75",groups.getValue("vip").ratio)
+  assertEquals("1",groups.getValue("default").ratio)
+  assertNull(groups.getValue("auto").ratio)
+  assertNull(groups.getValue("bad").ratio)
+ }
  @Test fun emptyDiscoveryDoesNotInventGroupsOrModels() {
   assertTrue(TokenApi.parseGroups("""{"success":true,"data":{}}""").isEmpty())
   assertTrue(TokenApi.parseModels("""{"success":true,"data":[]}""").isEmpty())

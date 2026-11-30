@@ -19,7 +19,7 @@ data class TokenPage(val items: List<ManagedToken>,val total: Long,val page: Int
  val lastPage: Int get()=((total.coerceAtLeast(1)-1)/size+1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 data class TokenDraft(val name: String,val quota: Long,val unlimited: Boolean,val expires: Long,val group: String?=null,val models: List<String>?=null)
-data class TokenGroup(val value: String,val label: String)
+data class TokenGroup(val value: String,val label: String,val ratio: String?=null)
 
 object TokenApi {
  const val SIZE=20
@@ -114,7 +114,12 @@ object TokenApi {
   return d.keys().asSequence().map { k ->
    require(k.isNotBlank()) { "分组协议无效" }
    val g=d.getJSONObject(k)
-   TokenGroup(k,g.optString("desc").ifBlank { g.optString("raw_desc").ifBlank { k } })
+   val ratio=when(val raw=g.opt("ratio")) {
+    is Number -> raw.toString()
+    is String -> raw.takeIf { it.isNotBlank() && it!="auto" && it.toDoubleOrNull()?.isFinite()==true }
+    else -> null
+   }
+   TokenGroup(k,g.optString("desc").ifBlank { g.optString("raw_desc").ifBlank { k } },ratio)
   }.toList()
  }
  fun models(s: Site)=parseModels(request(s,"/api/user/models"))

@@ -9,8 +9,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
@@ -433,28 +431,8 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
  }
  fun refreshAll() {
   if(mutable.value.storageStatus!=StorageStatus.READY) return
-  viewModelScope.launch {
-   val initial=mutable.value
-   val sites=initial.sites.filter { it.id !in initial.advancing && refreshing.add(it) }
-   if(sites.isEmpty()) return@launch
-   val loading=sites.associate { it.id to (initial.queries[it.id] ?: QueryState()).copy(loading=true,error=null) }
-   mutable.value=initial.copy(queries=initial.queries+loading)
-   val results=sites.map { site -> async { site.id to fetchAndPersistSession(site) } }.awaitAll().toMap()
-   refreshing.removeAll(sites.toSet())
-   val current=mutable.value
-   val queries=current.queries.toMutableMap(); val blocked=current.advanceBlocked.toMutableSet(); val notices=current.advanceNotices.toMutableMap()
-   sites.forEach { site ->
-    val (published,result)=results[site.id] ?: return@forEach
-    if(current.sites.none { it==published } || site.id in current.advancing) return@forEach
-    val old=queries[site.id]?.balance
-    queries[site.id]=result.fold({ QueryState(balance=it) },{ QueryState(balance=old,error=refreshError(it)) })
-    val previous=notices[site.id]
-    val notice=when { previous=="透支成功，正在刷新额度" -> if(result.isSuccess) "透支成功，额度已刷新" else "透支已成功，但额度刷新失败，请手动刷新"; result.isSuccess && previous!=null -> "状态已刷新，请核对已领取额度与抵扣时间"; else -> previous }
-    if(notice!=null) notices[site.id]=notice
-    if(result.isSuccess) blocked.remove(site.id)
-   }
-   mutable.value=mutable.value.copy(queries=queries,advanceBlocked=blocked,advanceNotices=notices)
-  }
+  // Each request publishes its own result; a slow site never holds back other sites.
+  mutable.value.sites.forEach { refresh(it) }
  }
  private suspend fun fetchAndPersistSession(s: Site): Pair<Site,Result<Balance>> {
    var renewed: Site?=null
@@ -486,7 +464,7 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
    refreshing.remove(s)
    if(mutable.value.sites.none { it==published }) return@launch
    val old=mutable.value.queries[s.id]?.balance
-   val q=result.fold({ QueryState(balance=it) },{ QueryState(balance=old,error=when(it) { is javax.net.ssl.SSLException -> "安全连接失败，请检查站点证书"; is java.net.SocketTimeoutException -> "连接超时，请重试"; is java.net.UnknownHostException -> "无法解析站点地址"; is IllegalStateException, is IllegalArgumentException -> it.message; else -> "查询失败，请检查网络与接口兼容性" }) })
+   val q=result.fold({ QueryState(balance=it) },{ QueryState(balance=old,error=refreshError(it)) })
    val previousNotice=mutable.value.advanceNotices[s.id]
    val notice=when {
     previousNotice=="透支成功，正在刷新额度" -> if(result.isSuccess) "透支成功，额度已刷新" else "透支已成功，但额度刷新失败，请手动刷新"

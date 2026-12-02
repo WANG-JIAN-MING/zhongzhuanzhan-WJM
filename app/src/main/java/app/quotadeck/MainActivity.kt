@@ -145,8 +145,8 @@ private val MaterialThemeColorFallback=Color.Transparent
  }
  }
  }) { insets ->
- Column(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize().graphicsLayer { alpha=pageMotion.value }.then(if(tab==3) Modifier else Modifier.verticalScroll(scrolls[tab])).padding(horizontal=16.dp).padding(top=20.dp,bottom=16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
- Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(listOf("预览","额度","令牌","站点","设置")[tab],fontSize=30.sp,fontWeight=FontWeight.Bold); Spacer(Modifier.height(1.dp)); Secondary(if(state.storageStatus==StorageStatus.LOADING) "正在读取本地配置" else if(state.storageStatus==StorageStatus.FAILED) "本地配置尚未读取" else listOf("New API · ${state.sites.size} 个站点","New API · ${state.sites.size} 个站点","管理模型调用令牌","管理地址与访问凭据","外观与备份")[tab]) }; if(state.storageStatus==StorageStatus.READY && (tab<=1 || tab==3)) {
+ Column(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize().graphicsLayer { alpha=pageMotion.value }.then(if(tab==3) Modifier else Modifier.verticalScroll(scrolls[tab])).padding(horizontal=16.dp).padding(top=if(tab==0) 12.dp else 20.dp,bottom=16.dp),verticalArrangement=Arrangement.spacedBy(if(tab==0) 10.dp else 16.dp)) {
+ Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(listOf("预览","额度","令牌","站点","设置")[tab],fontSize=if(tab==0) 26.sp else 30.sp,fontWeight=FontWeight.Bold); Spacer(Modifier.height(1.dp)); Secondary(if(state.storageStatus==StorageStatus.LOADING) "正在读取本地配置" else if(state.storageStatus==StorageStatus.FAILED) "本地配置尚未读取" else listOf("${state.sites.size} 个站点","New API · ${state.sites.size} 个站点","管理模型调用令牌","管理地址与访问凭据","外观与备份")[tab]) }; if(state.storageStatus==StorageStatus.READY && (tab<=1 || tab==3)) {
   val refreshing=state.sites.any { state.queries[it.id]?.loading==true }
   if(tab==0 && state.sites.isNotEmpty()) {
    TextButton(onClick={model.refreshAll()},enabled=!refreshing) {

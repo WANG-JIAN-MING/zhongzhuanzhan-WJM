@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.animation.core.*
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -41,12 +44,16 @@ fun overviewProgress(query: QueryState?): Float? {
 }
 
 @Composable fun QuotaOverview(state: AppState, onOpenUsageLogs: (String) -> Unit) {
- Panel(spacing=10.dp) {
-  state.sites.forEach { site ->
-   Column(Modifier.fillMaxWidth().padding(vertical=3.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+ Panel(spacing=8.dp,contentPadding=16.dp) {
+  state.sites.forEachIndexed { index,site ->
+   val query=state.queries[site.id]
+   val isAccount=site.account && !site.subscription
+   val previous=state.sites.getOrNull(index-1)
+   if(isAccount && (previous?.account!=true || previous.subscription)) AccountOverviewHeader()
+   Column(Modifier.fillMaxWidth().padding(vertical=if(isAccount) 0.dp else 3.dp),verticalArrangement=Arrangement.spacedBy(if(isAccount) 2.dp else 10.dp)) {
     val openLogs = { onOpenUsageLogs(site.id) }
-    if(site.account && !site.subscription) AccountOverviewRow(site,state.queries[site.id],openLogs)
-    else if(site.subscription) SubscriptionOverview(site,state.queries[site.id],openLogs)
+    if(isAccount) AccountOverviewRow(site,query,openLogs)
+    else if(site.subscription) SubscriptionOverview(site,query,openLogs)
     else {
      Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
       SiteLogShortcut(site.name, MaterialTheme.typography.bodyLarge, openLogs, Modifier.weight(1f))
@@ -56,14 +63,8 @@ fun overviewProgress(query: QueryState?): Float? {
      val animatedProgress by animateFloatAsState(progress ?: 0f,tween(260),label="quota progress")
      LinearProgressIndicator(progress={animatedProgress},modifier=Modifier.fillMaxWidth().height(6.dp),color=MaterialTheme.colorScheme.primary,trackColor=MaterialTheme.colorScheme.outlineVariant)
     }
-   }
-  }
-  if(state.sites.any { it.account && !it.subscription }) {
-   Text("个人中心今日消耗仅统计钱包扣款，不含订阅抵扣",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-   state.sites.filter { it.account && !it.subscription }.forEach { site ->
-    state.queries[site.id]?.balance?.todayError?.let { error ->
-     Text("${site.name}：$error",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-    }
+    val error=query?.error ?: if(isAccount) query?.balance?.todayError else null
+    error?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error) }
    }
   }
  }
@@ -113,7 +114,7 @@ private fun SiteLogShortcut(name: String, style: TextStyle, onClick: () -> Unit,
    SiteLogShortcut(left, nameStyle, onOpenLogs, Modifier.width(rightWidth))
   }
   val color=if(label) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-  val consumedColor=if(MaterialTheme.colorScheme.surface.luminance()<0.5f) Color(0xFFFF8A80) else Color(0xFFB3261E)
+  val consumedColor=overviewConsumptionColor()
   Text(middle,Modifier.width(middleWidth),style=style,color=if(consumed && middle.isNotEmpty()) consumedColor else color,maxLines=1,softWrap=false,textAlign=TextAlign.Center)
   Text(right,Modifier.width(rightWidth),style=style,color=if(consumed && right.isNotEmpty()) consumedColor else color,maxLines=1,softWrap=false,textAlign=TextAlign.End)
  }
@@ -168,23 +169,52 @@ private fun SiteLogShortcut(name: String, style: TextStyle, onClick: () -> Unit,
  } } }
 }
 
-@Composable private fun AccountOverviewRow(site: Site, query: QueryState?, onOpenLogs: () -> Unit) {
- val daily=if(query?.error==null) todayUsageAmount(query?.balance,site.unit) else "—"
- val dailyText="今日 $daily"
- val balance=overviewAmount(site,query)
- val dailyStyle=MaterialTheme.typography.bodySmall
- val balanceStyle=MaterialTheme.typography.titleMedium.copy(fontWeight=FontWeight.SemiBold)
+@Composable private fun AccountColumns(content: @Composable RowScope.() -> Unit) {
+ Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp),content=content)
+}
+
+@Composable private fun overviewConsumptionColor(): Color =
+ if(MaterialTheme.colorScheme.surface.luminance()<0.5f) Color(0xFFFF8A80) else Color(0xFFB3261E)
+
+// Equal side columns keep today's consumption at the geometric center of the card.
+private const val accountSideWeight=1.2f
+private const val accountDailyWeight=1f
+
+@Composable private fun AccountOverviewHeader() {
+ var showWalletInfo by remember { mutableStateOf(false) }
+ val style=MaterialTheme.typography.labelMedium
+ val color=MaterialTheme.colorScheme.onSurfaceVariant
+ AccountColumns {
+  Text("站点",Modifier.weight(accountSideWeight),style=style,color=color)
+  Box(Modifier.weight(accountDailyWeight),contentAlignment=Alignment.Center) {
+   Text("今日消耗 ⓘ",Modifier.clickable(role=Role.Button,onClickLabel="查看钱包消耗统计说明") { showWalletInfo=true }.padding(vertical=6.dp),style=style,color=color,textAlign=TextAlign.Center)
+  }
+  Text("余额",Modifier.weight(accountSideWeight),style=style,color=color,textAlign=TextAlign.End)
+ }
+ if(showWalletInfo) AlertDialog(
+  onDismissRequest={ showWalletInfo=false },
+  title={ Text("今日钱包消耗") },
+  text={ Text("只统计今天从账户钱包扣除的金额，不包含订阅抵扣。") },
+  confirmButton={ TextButton(onClick={ showWalletInfo=false }) { Text("知道了") } }
+ )
+}
+
+@Composable private fun AccountAmountCell(text: String, style: TextStyle, color: Color, modifier: Modifier, alignment: Alignment=Alignment.CenterEnd) {
  val measurer=rememberTextMeasurer()
  val density=LocalDensity.current
- val red=if(MaterialTheme.colorScheme.surface.luminance()<0.5f) Color(0xFFFF8A80) else Color(0xFFB3261E)
- BoxWithConstraints(Modifier.fillMaxWidth()) {
-  val amountWidth=measurer.measure(dailyText,style=dailyStyle,softWrap=false).size.width+measurer.measure(balance,style=balanceStyle,softWrap=false).size.width
-  val available=with(density) { (maxWidth-56.dp-logIconSize-logIconGap).toPx() }.coerceAtLeast(1f)
-  val factor=if(amountWidth>0) (available/amountWidth).coerceIn(0.1f,1f) else 1f
-  Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-   SiteLogShortcut(site.name, MaterialTheme.typography.bodyLarge, onOpenLogs, Modifier.weight(1f))
-   GentleValue(dailyText,style=dailyStyle.copy(fontSize=(dailyStyle.fontSize.value*factor).sp),color=if(daily=="—") MaterialTheme.colorScheme.onSurfaceVariant else red)
-   GentleValue(balance,style=balanceStyle.copy(fontSize=(balanceStyle.fontSize.value*factor).sp))
-  }
+ BoxWithConstraints(modifier,contentAlignment=alignment) {
+  val width=measurer.measure(text,style=style,softWrap=false).size.width.coerceAtLeast(1)
+  val factor=(with(density) { maxWidth.toPx() }/width).coerceIn(.1f,1f)
+  GentleValue(text,style=style.copy(fontSize=(style.fontSize.value*factor).sp),color=color)
+ }
+}
+
+@Composable private fun AccountOverviewRow(site: Site, query: QueryState?, onOpenLogs: () -> Unit) {
+ val daily=if(query?.error==null) todayUsageAmount(query?.balance,site.unit) else "—"
+ AccountColumns {
+  SiteLogShortcut(site.name,MaterialTheme.typography.bodyMedium,onOpenLogs,Modifier.weight(accountSideWeight))
+  val dailyColor=if(daily=="—") MaterialTheme.colorScheme.onSurfaceVariant else overviewConsumptionColor()
+  AccountAmountCell(daily.replace("$ ","$"),MaterialTheme.typography.bodySmall,dailyColor,Modifier.weight(accountDailyWeight),alignment=Alignment.Center)
+  AccountAmountCell(overviewAmount(site,query).replace("$ ","$"),MaterialTheme.typography.titleMedium.copy(fontWeight=FontWeight.SemiBold),MaterialTheme.colorScheme.onSurface,Modifier.weight(accountSideWeight))
  }
 }

@@ -10,7 +10,7 @@ import java.net.URL
 // Keep host matching strict; arbitrary custom domains must retain legacy behavior.
 internal fun isCookieSessionOrigin(url: String): Boolean = runCatching {
  val uri=URI(url)
- uri.scheme=="https" && uri.host.lowercase() in setOf("wkapi.pro","x.aiwkapi.com") && uri.userInfo==null &&
+ uri.scheme=="https" && uri.host.lowercase() in setOf("wkapi.pro","x.aiwkapi.com","moyuu.cc") && uri.userInfo==null &&
   (uri.port==-1 || uri.port==443) && uri.path.orEmpty() in listOf("","/") && uri.query==null && uri.fragment==null
 }.getOrDefault(false)
 internal fun supportsSessionRenewal(site: Site): Boolean =

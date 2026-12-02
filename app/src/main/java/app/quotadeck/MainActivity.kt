@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -189,6 +190,21 @@ private val MaterialThemeColorFallback=Color.Transparent
 }
 fun amount(value: Double,unit: Double)=String.format(Locale.US,"%,.2f",value/unit)
 fun timestamp(time: Long)=SimpleDateFormat("MM-dd HH:mm",Locale.getDefault()).format(Date(time))
+
+@Composable private fun AccountTopUpButton(url: String) {
+ val uriHandler=LocalUriHandler.current
+ var openFailed by remember(url) { mutableStateOf(false) }
+ OutlinedButton(onClick={
+  try { uriHandler.openUri(url) }
+  catch(_: IllegalArgumentException) { openFailed=true }
+ }) { Text("充值") }
+ if(openFailed) AlertDialog(
+  onDismissRequest={openFailed=false},
+  title={Text("无法打开充值页面")},
+  text={Text("请在浏览器中打开：\n$url")},
+  confirmButton={TextButton(onClick={openFailed=false}) { Text("知道了") }}
+ )
+}
 @Composable fun Home(state: AppState,onAdd:()->Unit,onRefresh:(Site)->Unit,onAdvance:(Site,Long)->Unit,onDelete:(Site)->Unit,onPetRefresh:(Site)->Unit={},onPetAction:(Site,Boolean)->Unit={_,_->}) {
  var deleting by remember { mutableStateOf<Site?>(null) }
  var expandedSite by remember { mutableStateOf<String?>(null) }
@@ -200,7 +216,13 @@ fun timestamp(time: Long)=SimpleDateFormat("MM-dd HH:mm",Locale.getDefault()).fo
  if(site.subscription) SubscriptionPanel(site,q,onRefresh,onAdvance,site.id in state.advancing,site.id in state.advanceBlocked,state.advanceNotices[site.id])
  else Panel {
  Row(verticalAlignment=Alignment.CenterVertically) { LineIcon("站点"); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(site.name,style=MaterialTheme.typography.titleMedium); Spacer(Modifier.height(1.dp)); Secondary(if(site.account) "账户余额" else "令牌额度") }; IconButton(onClick={onRefresh(site)},enabled=!q.loading) { RefreshGlyph(q.loading) } }
- Column(verticalArrangement=Arrangement.spacedBy(4.dp)) { Secondary(if(site.account) "当前余额 · USD" else "剩余 · USD"); Text(if(b==null) "—" else if(b.unlimited) "无限额度" else "$ "+amount(b.remaining,site.unit),fontSize=30.sp,fontWeight=FontWeight.SemiBold) }
+ Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+  Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+   Secondary(if(site.account) "当前余额 · USD" else "剩余 · USD")
+   Text(if(b==null) "—" else if(b.unlimited) "无限额度" else "$ "+amount(b.remaining,site.unit),fontSize=30.sp,fontWeight=FontWeight.SemiBold)
+  }
+  accountTopUpUrl(site)?.let { AccountTopUpButton(it) }
+ }
  if(site.account) {
   Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
    Secondary("今日钱包消耗 · USD")

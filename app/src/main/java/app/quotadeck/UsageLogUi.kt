@@ -62,12 +62,16 @@ private fun UsageLogList(site: Site, modifier: Modifier) {
     var loading by remember { mutableStateOf(true) }
     val account = site.account || site.subscription
 
-    LaunchedEffect(page, refresh) {
+    var day by remember { mutableStateOf(if (usesNecoAccountLogQuery(site)) usageDay() else null) }
+    val requestedDay = day
+
+    LaunchedEffect(page, refresh, requestedDay) {
         loading = true
         result = null
         error = null
         try {
-            result = withContext(Dispatchers.IO) { UsageLogApi.fetch(site, page) }
+            val requestedPage = page
+            result = withContext(Dispatchers.IO) { UsageLogApi.fetch(site, requestedPage, requestedDay) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -79,8 +83,15 @@ private fun UsageLogList(site: Site, modifier: Modifier) {
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Secondary(if (account) "账户消费记录" else "当前令牌的近期消费记录") }
-            TextButton(onClick = { page = 1; refresh++ }, enabled = !loading) { Text("刷新") }
+            Box(Modifier.weight(1f)) { Secondary(if (!account) "当前令牌的近期消费记录" else if (day == null) "账户消费记录" else "今日账户消费记录") }
+            TextButton(onClick = { page = 1; if (day != null) day = usageDay(); refresh++ }, enabled = !loading) { Text("刷新") }
+        }
+        if (account) {
+            TextButton(onClick = {
+                page = 1
+                day = if (day == null) usageDay() else null
+                refresh++
+            }, enabled = !loading) { Text(if (day == null) "仅看今日" else "查看全部") }
         }
         val current = result
         val errorText = error
@@ -98,7 +109,9 @@ private fun UsageLogList(site: Site, modifier: Modifier) {
                     contentPadding = PaddingValues(bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (current.entries.isEmpty()) item { Panel { Text("暂无消费记录") } }
+                    if (current.entries.isEmpty()) item {
+                        Panel { Text(if (usesNecoAccountLogQuery(site) && (page > 1 || current.hasMore)) "本页没有消费记录，可翻页查看" else "暂无消费记录") }
+                    }
                     items(current.entries) { entry -> UsageLogCard(entry, site.unit) }
                 }
                 if (page > 1 || current.hasMore) {

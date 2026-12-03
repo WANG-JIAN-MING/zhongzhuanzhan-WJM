@@ -2,9 +2,14 @@ package app.quotadeck
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 internal data class UsageLogPage(val entries: List<UsageLogEntry>, val hasMore: Boolean)
 
@@ -19,26 +24,53 @@ internal data class UsageLogEntry(
     val type: Int,
 )
 
+internal fun usesNecoAccountLogQuery(site: Site): Boolean =
+    (site.account || site.subscription) && isNecoOrigin(site.url)
+
 internal object UsageLogApi {
     private const val PAGE_SIZE = 20
+    private const val NECO_PAGE_SIZE = 10
     private const val CONSUMPTION = 2
     private const val MAX_RESPONSE_CHARS = 1_048_576
 
-    fun fetch(site: Site, page: Int): UsageLogPage =
-        fetch(site, page) { it.openConnection() as HttpURLConnection }
+    fun fetch(site: Site, page: Int, day: UsageDay? = null): UsageLogPage =
+        fetch(site, page, day) { it.openConnection() as HttpURLConnection }
 
-    internal fun fetch(site: Site, page: Int, open: (URL) -> HttpURLConnection): UsageLogPage {
+    internal fun fetch(site: Site, page: Int, day: UsageDay? = null, open: (URL) -> HttpURLConnection): UsageLogPage {
         require(page > 0) { "消费明细页码无效" }
         val account = site.account || site.subscription
         // The token endpoint exposes only a single, upstream-capped list of recent logs.
         if (!account && page > 1) return UsageLogPage(emptyList(), false)
-        val path = if (account) "/api/log/self?type=$CONSUMPTION&p=$page&page_size=$PAGE_SIZE" else "/api/log/token"
+        val neco = usesNecoAccountLogQuery(site)
+        val pageSize = if (neco) NECO_PAGE_SIZE else PAGE_SIZE
+        val path = when {
+            neco -> {
+                // Match Neco's web query, using the canonical path to avoid redirecting credentials.
+                val range = day?.let { "&start_timestamp=${it.start}&end_timestamp=${it.end + 3600}" }.orEmpty()
+                "/api/log/self?p=$page&page_size=$pageSize&type=0&token_name=&model_name=$range&group="
+            }
+            account -> {
+                val range = day?.let { "&start_timestamp=${it.start}&end_timestamp=${it.end}" }.orEmpty()
+                "/api/log/self?type=$CONSUMPTION&p=$page&page_size=$pageSize$range"
+            }
+            else -> "/api/log/token"
+        }
         val text = try {
             read(site, account, path, open)
         } catch (failure: LogFailure) {
             throw failure
+        } catch (_: SocketTimeoutException) {
+            throw LogFailure("消费明细请求超时，请稍后重试")
+        } catch (_: UnknownHostException) {
+            throw LogFailure("无法解析站点地址，请检查域名与网络")
+        } catch (_: SSLException) {
+            throw LogFailure("无法建立安全连接，请检查站点证书与设备时间")
+        } catch (_: ConnectException) {
+            throw LogFailure("无法建立站点连接，请检查网络与站点状态")
+        } catch (_: IOException) {
+            throw LogFailure("站点连接中断或未返回 HTTP 响应")
         } catch (_: Exception) {
-            throw LogFailure("无法连接站点读取消费明细")
+            throw LogFailure("消费明细请求未能完成，请检查站点配置")
         }
         return try {
             val root = JSONObject(text)
@@ -46,10 +78,12 @@ internal object UsageLogApi {
             if (account) {
                 val data = root.getJSONObject("data")
                 val total = data.integer("total")?.takeIf { it >= 0 } ?: invalidResponse()
-                val size = if (data.has("page_size")) data.integer("page_size") else PAGE_SIZE.toLong()
+                val size = if (data.has("page_size")) data.integer("page_size") else pageSize.toLong()
                 if (size == null || size !in 1L..100L) invalidResponse()
                 if (data.has("page") && data.integer("page") != page.toLong()) invalidResponse()
-                UsageLogPage(data.logEntries("items"), page.toLong() * size < total)
+                val entries = data.logEntries("items")
+                val visible = if (day == null) entries else entries.filter { it.createdAt in day.start..day.end }
+                UsageLogPage(visible, page.toLong() * size < total)
             } else {
                 UsageLogPage(root.logEntries("data"), false)
             }
@@ -84,7 +118,7 @@ internal object UsageLogApi {
         try {
             connection.requestMethod = "GET"
             connection.connectTimeout = 15_000
-            connection.readTimeout = 15_000
+            connection.readTimeout = if (account) 30_000 else 15_000
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
@@ -94,11 +128,20 @@ internal object UsageLogApi {
             when (val code = connection.responseCode) {
                 in 200..299 -> Unit
                 in 300..399 -> throw LogFailure("接口发生重定向，请填写最终站点地址")
-                401, 403 -> throw LogFailure("无法访问消费明细，请检查凭据和权限")
+                401 -> throw LogFailure("消费明细认证失败（HTTP 401），请检查登录状态或访问凭据")
+                403 -> throw LogFailure("站点拒绝访问消费明细（HTTP 403），请检查账户权限或站点限制")
                 429 -> throw LogFailure("请求过于频繁，请稍后重试")
                 else -> throw LogFailure("无法读取消费明细（HTTP $code）")
             }
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            return readBody(connection)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun readBody(connection: HttpURLConnection): String =
+        try {
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 val buffer = CharArray(4096)
                 val text = StringBuilder()
                 while (true) {
@@ -109,10 +152,13 @@ internal object UsageLogApi {
                 }
                 text.toString()
             }
-        } finally {
-            connection.disconnect()
+        } catch (failure: SocketTimeoutException) {
+            throw failure
+        } catch (failure: SSLException) {
+            throw failure
+        } catch (_: IOException) {
+            throw LogFailure("站点已响应，但消费明细读取中断")
         }
-    }
 
     private fun entries(items: JSONArray): List<UsageLogEntry> = (0 until items.length()).mapNotNull { index ->
         val item = items.getJSONObject(index)

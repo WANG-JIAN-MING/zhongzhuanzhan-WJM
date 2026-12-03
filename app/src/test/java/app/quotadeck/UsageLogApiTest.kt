@@ -29,6 +29,43 @@ class UsageLogApiTest {
         assertFalse(fetch(account, 2, accountPage(page = 2, total = 40)).first.hasMore)
     }
 
+    @Test fun todayRequestsBothBoundsAndFiltersOutsideRecords() {
+        val day = UsageDay("test", 1730000000L, 1730000010L)
+        val old = consume.replace("1730000000", "1729999999")
+        val future = consume.replace("1730000000", "1730000011")
+        val account = site.copy(account = true, key = "management")
+        val result = UsageLogApi.fetch(account, 1, day) { url ->
+            assertEquals("type=2&p=1&page_size=20&start_timestamp=1730000000&end_timestamp=1730000010", url.query)
+            FakeConnection(url, accountPage(1, 21, "$old,$consume,$future"))
+        }
+        assertEquals(1730000000L, result.entries.single().createdAt)
+        assertTrue(result.hasMore)
+    }
+
+    @Test fun necoUsesWebsiteFiltersAndKeepsRawPaginationAfterFiltering() {
+        val neco = site.copy(url="https://api.sbbbbbbbbb.xyz", account=true, key="management")
+        val day = UsageDay("test", 1730000000L, 1730000010L)
+        val result = UsageLogApi.fetch(neco, 1, day) { url ->
+            assertEquals("/api/log/self?p=1&page_size=10&type=0&token_name=&model_name=&start_timestamp=1730000000&end_timestamp=1730003610&group=", url.file)
+            FakeConnection(url, """{"success":true,"data":{"page":1,"total":11,"items":[{"type":5},$consume]}}""")
+        }
+        assertTrue(result.hasMore)
+        assertEquals(2, result.entries.single().type)
+        val (empty, history) = fetch(neco, 2, """{"success":true,"data":{"page":2,"total":11,"items":[{"type":5}]}}""")
+        assertEquals("/api/log/self?p=2&page_size=10&type=0&token_name=&model_name=&group=", history.url.file)
+        assertEquals(UsageLogPage(emptyList(), false), empty)
+        assertFalse(usesNecoAccountLogQuery(neco.copy(account=false)))
+        assertFalse(usesNecoAccountLogQuery(neco.copy(url="https://api.sbbbbbbbbb.xyz.example.com")))
+    }
+
+    @Test fun onlyAccountLogsGetLongerReadTimeout() {
+        val (_, account) = fetch(site.copy(account=true,key="management"), 1, accountPage(1,0))
+        val (_, token) = fetch(site, 1, """{"success":true,"data":[]}""")
+        assertEquals(30_000, account.readTimeout)
+        assertEquals(15_000, account.connectTimeout)
+        assertEquals(15_000, token.readTimeout)
+    }
+
     @Test fun subscriptionSupportsCookieOnlyAccountAuthentication() {
         val subscription = site.copy(subscription = true, key = "", cookie = "session=test", userId = "42")
         val (result, connection) = fetch(subscription, 1, accountPage(page = 1, total = 0))
@@ -107,6 +144,37 @@ class UsageLogApiTest {
         })
     }
 
+    @Test fun transportErrorsHaveDistinctSafeMessages() {
+        val cases = listOf(
+            java.net.SocketTimeoutException("private-payload") to "超时",
+            java.net.UnknownHostException("private-payload") to "无法解析",
+            javax.net.ssl.SSLHandshakeException("private-payload") to "安全连接",
+            java.net.ConnectException("private-payload") to "无法建立站点连接",
+            IOException("private-payload") to "未返回 HTTP 响应"
+        )
+        cases.forEach { (exception, expected) ->
+            val failure = assertThrows(IllegalStateException::class.java) {
+                UsageLogApi.fetch(site, 1) { throw exception }
+            }
+            assertTrue(usageLogError(failure).contains(expected))
+            assertSafe(failure)
+        }
+    }
+
+    @Test fun bodyReadFailureIsDistinctFromConnectionFailure() {
+        lateinit var connection: FakeConnection
+        val failure = assertThrows(IllegalStateException::class.java) {
+            UsageLogApi.fetch(site, 1) { url ->
+                object : FakeConnection(url, "") {
+                    override fun getInputStream(): InputStream = throw IOException("private-payload")
+                }.also { connection = it }
+            }
+        }
+        assertTrue(connection.disconnected)
+        assertEquals("站点已响应，但消费明细读取中断", usageLogError(failure))
+        assertSafe(failure)
+    }
+
     @Test fun invalidCredentialsOrAddressNeverOpenConnection() {
         for (invalid in listOf(site.copy(key = "", cookie = "session=unused"), site.copy(key = "sk-model\r\nInjected: yes"), site.copy(url = "http://example.com"), site.copy(url = "https://user:sk-model@example.com"))) {
             assertSafe(assertThrows(IllegalStateException::class.java) {
@@ -133,7 +201,7 @@ class UsageLogApiTest {
         return result to connection
     }
 
-    private class FakeConnection(url: URL, private val body: String, private val status: Int = 200) : HttpURLConnection(url) {
+    private open class FakeConnection(url: URL, private val body: String, private val status: Int = 200) : HttpURLConnection(url) {
         var disconnected = false
         var bodyRead = false
         override fun connect() = Unit

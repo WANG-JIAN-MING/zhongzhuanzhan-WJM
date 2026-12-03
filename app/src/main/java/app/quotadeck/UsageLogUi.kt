@@ -132,7 +132,7 @@ private fun UsageLogCard(entry: UsageLogEntry, unit: Double) {
     Panel(spacing = 6.dp, animateSize = false, contentPadding = 14.dp) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(entry.modelName.ifBlank { "未知模型" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Text(entry.quota?.let { "$ " + amount(it.toDouble(), unit) } ?: "—", style = MaterialTheme.typography.titleSmall)
+            Text(usageLogAmount(entry.quota, unit), style = MaterialTheme.typography.titleSmall)
         }
         val time = if (entry.createdAt > 0 && entry.createdAt <= Long.MAX_VALUE / 1000) timestamp(entry.createdAt * 1000) else "—"
         Secondary(listOfNotNull(time, entry.tokenName.takeIf { it.isNotBlank() }, entry.useTime?.let { "${it}s" }).joinToString(" · "))

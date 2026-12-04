@@ -8,6 +8,8 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,7 +35,7 @@ data class SubscriptionQuota(val title: String, val base: Double, val total: Dou
  val remaining: Double get()=(total-used).coerceAtLeast(0.0)
 }
 data class QueryState(val loading: Boolean = false, val balance: Balance? = null, val error: String? = null)
-data class AppState(val sites: List<Site> = emptyList(), val queries: Map<String, QueryState> = emptyMap(), val theme: String = "system", val storageError: String? = null, val advancing: Set<String> = emptySet(), val advanceNotices: Map<String,String> = emptyMap(), val advanceBlocked: Set<String> = emptySet(), val pet: Map<String,NecoPetState> = emptyMap(), val petNotices: Map<String,String> = emptyMap(), val storageStatus: StorageStatus = StorageStatus.READY)
+data class AppState(val sites: List<Site> = emptyList(), val queries: Map<String, QueryState> = emptyMap(), val theme: String = "system", val storageError: String? = null, val advancing: Set<String> = emptySet(), val advanceNotices: Map<String,String> = emptyMap(), val advanceBlocked: Set<String> = emptySet(), val pet: Map<String,NecoPetState> = emptyMap(), val petNotices: Map<String,String> = emptyMap(), val storageStatus: StorageStatus = StorageStatus.READY, val sessionSaveErrors: Map<String,String> = emptyMap())
 
 class Vault private constructor(
  preferences: () -> SharedPreferences,
@@ -78,7 +80,7 @@ class Vault private constructor(
   }
  }
  fun write(sites: List<Site>, restoredTheme: String? = null) {
-  val plaintext=serializeSites(sites)
+  val plaintext=storageWriteStep(StorageWriteStage.SERIALIZE) { serializeSites(sites) }
   // Existing ciphertext must remain readable before it may be replaced.
   if(prefs.contains("sites")) read()
   commitSites(plaintext,restoredTheme)
@@ -105,9 +107,12 @@ class Vault private constructor(
   return Base64.encodeToString(c.iv,Base64.NO_WRAP)+":"+Base64.encodeToString(encrypted,Base64.NO_WRAP)
  }
  private fun commitSites(plaintext: String, restoredTheme: String?) {
-  val editor=prefs.edit().putString("sites",encodeSites(plaintext))
-  if(restoredTheme!=null) editor.putString("theme",restoredTheme)
-  check(editor.commit()) { "保存失败" }
+  val encoded=storageWriteStep(StorageWriteStage.ENCRYPT) { encodeSites(plaintext) }
+  storageWriteStep(StorageWriteStage.COMMIT) {
+   val editor=prefs.edit().putString("sites",encoded)
+   if(restoredTheme!=null) editor.putString("theme",restoredTheme)
+   check(editor.commit()) { "保存失败" }
+  }
  }
  fun theme()=prefs.getString("theme","system") ?: "system"
  fun theme(value: String) { check(prefs.edit().putString("theme",value).commit()) }
@@ -288,6 +293,7 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
  fun save(site: Site, done: (String?)->Unit) { viewModelScope.launch {
   if(!storageReady()) { done("本地配置读取失败，已阻止覆盖原数据，请点击重试读取"); return@launch }
   val error=storageLock.withLock {
+   if(!persistPendingSessionsLocked()) return@withLock "续期凭据尚未保存，请先重试保存"
    val list=mutable.value.sites.toMutableList(); val index=list.indexOfFirst { it.id==site.id }; if(index<0) list.add(site) else list[index]=site
    val result=withContext(Dispatchers.IO) { runCatching { vault.write(list) } }
    if(result.isSuccess) { mutable.value=mutable.value.copy(sites=list,queries=mutable.value.queries-site.id); null } else "保存失败，原配置未主动清除，请重试"
@@ -298,6 +304,7 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
  fun delete(site: Site) { viewModelScope.launch {
   if(!storageReady()) return@launch
   storageLock.withLock {
+   if(!persistPendingSessionsLocked()) return@withLock
    val list=mutable.value.sites.filterNot { it.id==site.id }
    val ok=withContext(Dispatchers.IO) { runCatching { vault.write(list) }.isSuccess }
    if(ok) mutable.value=mutable.value.copy(sites=list,queries=mutable.value.queries-site.id) else mutable.value=mutable.value.copy(storageError="删除失败，请重试")
@@ -306,6 +313,7 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
  fun reorder(ids: List<String>, done: (Boolean)->Unit) { viewModelScope.launch {
   if(!storageReady()) { done(false); return@launch }
   val ok=storageLock.withLock {
+   if(!persistPendingSessionsLocked()) return@withLock false
    val current=mutable.value.sites
    val result=withContext(Dispatchers.IO) { runCatching {
     val ordered=orderedSites(current,ids)
@@ -318,11 +326,15 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
  } }
  suspend fun backupSnapshot(): BackupData {
   check(storageReady()) { "本地配置未能读取，无法备份" }
-  return storageLock.withLock { BackupData(mutable.value.sites.toList(),mutable.value.theme) }
+  return storageLock.withLock {
+   check(persistPendingSessionsLocked()) { "续期凭据尚未保存，请先重试保存" }
+   BackupData(mutable.value.sites.toList(),mutable.value.theme)
+  }
  }
  suspend fun restoreBackup(data: BackupData): Boolean {
   if(!storageReady()) return false
   return storageLock.withLock {
+   if(!persistPendingSessionsLocked()) return@withLock false
    val ok=withContext(Dispatchers.IO) { runCatching { vault.write(data.sites,data.theme) }.isSuccess }
    if(ok) mutable.value=AppState(sites=data.sites,theme=data.theme)
    ok
@@ -340,7 +352,10 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
  }
  fun theme(value: String) { viewModelScope.launch {
   if(!storageReady()) return@launch
-  storageLock.withLock { if(withContext(Dispatchers.IO) { runCatching { vault.theme(value) }.isSuccess }) mutable.value=mutable.value.copy(theme=value) }
+  storageLock.withLock {
+   if(!persistPendingSessionsLocked()) return@withLock
+   if(withContext(Dispatchers.IO) { runCatching { vault.theme(value) }.isSuccess }) mutable.value=mutable.value.copy(theme=value)
+  }
  } }
  private suspend fun runStartupPetActions(sites: List<Site>) {
   // Even an empty target list consumes today's global startup batch. Persist before any request.
@@ -434,34 +449,43 @@ class QuotaModel(app: Application): AndroidViewModel(app) {
   // Each request publishes its own result; a slow site never holds back other sites.
   mutable.value.sites.forEach { refresh(it) }
  }
+ private suspend fun persistPendingSessionsLocked(): Boolean = persistPendingSessions(
+  state={mutable.value},publish={mutable.value=it},
+  write={sites -> withContext(Dispatchers.IO) { vault.write(sites) }},
+  onFailure={attempt,code -> android.util.Log.w("QuotaStorage","session save attempt=$attempt code=$code")}
+ )
+ fun retrySessionSave() { viewModelScope.launch {
+  storageLock.withLock { persistPendingSessionsLocked() }
+ } }
  private suspend fun fetchAndPersistSession(s: Site): Pair<Site,Result<Balance>> {
-   var renewed: Site?=null
-   var result=withContext(Dispatchers.IO) { runCatching { QuotaApi.fetch(s) { renewed=it } } }
+   val canFetch=storageLock.withLock {
+    if(s.id in mutable.value.sessionSaveErrors) persistPendingSessionsLocked() else true
+   }
+   if(!canFetch) return s to Result.failure(IllegalStateException("续期凭据尚未保存，已暂停本站查询；请先重试保存"))
+   if(mutable.value.sites.none { it==s }) return s to Result.failure(IllegalStateException("站点配置已更新"))
    var published=s
-   // Persist rotation even if the retry failed. Never let an old request undo an edit.
-   val credentials=renewed
-   if(credentials!=null) storageLock.withLock {
-    val list=renewedSites(mutable.value.sites,s,credentials)
-    if(list!=null) {
-     val saved=withContext(Dispatchers.IO) { runCatching { vault.write(list) }.isSuccess }
-     if(saved) {
-      mutable.value=mutable.value.copy(sites=list)
-      published=credentials
-     } else {
-      val message="登录会话已续期，但更新凭据保存失败，请重试或重新网页登录绑定"
-      mutable.value=mutable.value.copy(storageError=message)
-      result=Result.failure(IllegalStateException(message))
+   val result=withContext(Dispatchers.IO) { runCatching {
+    QuotaApi.fetch(s) { credentials ->
+     // This synchronous callback runs on IO before the retried GET or optional log reads.
+     // Finish retaining/saving a known rotation even when the ViewModel is being cleared.
+     runBlocking(Dispatchers.Main.immediate+NonCancellable) {
+      storageLock.withLock {
+       val retained=persistSessionRotation(s,credentials,
+        state={mutable.value},publish={mutable.value=it},
+        write={sites -> withContext(Dispatchers.IO) { vault.write(sites) }},
+        onFailure={attempt,code -> android.util.Log.w("QuotaStorage","session save attempt=$attempt code=$code")})
+       if(retained!=null) published=retained
+      }
      }
     }
-   }
+   } }
    return published to result
  }
  fun refresh(s: Site) {
   if(mutable.value.storageStatus!=StorageStatus.READY || mutable.value.sites.none { it==s } || mutable.value.queries[s.id]?.loading==true || s.id in mutable.value.advancing || !refreshing.add(s)) return
   mutable.value=mutable.value.copy(queries=mutable.value.queries+(s.id to (mutable.value.queries[s.id] ?: QueryState()).copy(loading=true,error=null)))
   viewModelScope.launch {
-   val (published,result)=fetchAndPersistSession(s)
-   refreshing.remove(s)
+   val (published,result)=try { fetchAndPersistSession(s) } finally { refreshing.remove(s) }
    if(mutable.value.sites.none { it==published }) return@launch
    val old=mutable.value.queries[s.id]?.balance
    val q=result.fold({ QueryState(balance=it) },{ QueryState(balance=old,error=refreshError(it)) })

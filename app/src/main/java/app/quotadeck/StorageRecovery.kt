@@ -3,6 +3,13 @@ package app.quotadeck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
+enum class StorageWriteStage { SERIALIZE, ENCRYPT, COMMIT }
+internal class StorageWriteException(val writeStage: StorageWriteStage, cause: Exception): Exception("Local configuration write failed", cause)
+internal inline fun <T> storageWriteStep(stage: StorageWriteStage, block: () -> T): T = try {
+ block()
+} catch(e: CancellationException) { throw e
+} catch(e: Exception) { throw StorageWriteException(stage,e) }
+
 enum class StorageStatus { LOADING, READY, FAILED }
 enum class StorageStage { PREFERENCES, FORMAT, KEYSTORE, DECRYPT, PARSE, THEME }
 class StorageReadException(val stage: StorageStage, cause: Exception): Exception("Local configuration read failed", cause)
@@ -23,7 +30,11 @@ internal inline fun <T> storageStep(stage: StorageStage, block: () -> T): T = tr
 
 // Only fixed labels may reach logs/UI. Exception messages can contain plaintext configuration.
 internal fun storageDiagnostic(error: Throwable): String {
- val stage=(error as? StorageReadException)?.stage?.name ?: "UNKNOWN"
+ val stage=when(error) {
+  is StorageReadException -> error.stage.name
+  is StorageWriteException -> error.writeStage.name
+  else -> "UNKNOWN"
+ }
  val cause=error.cause ?: error
  val category=when(cause) {
   is StorageKeyMissingException -> "KEY_MISSING"

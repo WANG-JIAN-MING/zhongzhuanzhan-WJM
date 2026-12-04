@@ -58,6 +58,17 @@ class StorageRecoveryTest {
   assertEquals("DECRYPT/AUTHENTICATION",storageDiagnostic(StorageReadException(StorageStage.DECRYPT,javax.crypto.AEADBadTagException(secret))))
   assertEquals("UNKNOWN/OTHER",storageDiagnostic(Exception(secret)))
  }
+ @Test fun writeDiagnosticsOnlyExposeFixedStageAndCategory() {
+  val secret="Bearer abc cookie=value"
+  val error=StorageWriteException(StorageWriteStage.ENCRYPT,StorageKeyUnavailableException(java.security.ProviderException(secret)))
+  assertEquals("ENCRYPT/KEY_UNAVAILABLE/PROVIDER_ERROR",storageDiagnostic(error))
+  assertFalse(error.message!!.contains(secret))
+  try { storageWriteStep(StorageWriteStage.COMMIT) { error(secret) }; fail("Expected failure") }
+  catch(e: StorageWriteException) {
+   assertEquals("COMMIT/UNAVAILABLE",storageDiagnostic(e))
+   assertFalse(e.message!!.contains(secret))
+  }
+ }
  @Test fun storageStepsRetainStageWithoutExposingCauseMessage() {
   try { storageStep(StorageStage.PREFERENCES) { throw ClassCastException("secret") }; fail("Expected error") }
   catch(e: StorageReadException) {

@@ -27,6 +27,25 @@ class AccountSessionTest {
   assertEquals("new_api_refresh=rotated; theme=dark",saved.single().cookie)
   assertEquals(saved.single().cookie,reads.last().cookie)
  }
+ @Test fun rotationIsRetainedBeforeRetriedReadEvenWhenThatReadFails() {
+  var state=AppState(sites=listOf(site))
+  var refreshes=0
+  val session=AccountSession(site,{ target,_ ->
+   if(target.key=="expired") unauthorized()
+   assertEquals(target.key,state.sites.single().key)
+   assertEquals(target.cookie,state.sites.single().cookie)
+   assertTrue(state.sessionSaveErrors.containsKey(site.id))
+   throw java.io.IOException("follow-up failed")
+  },{refreshes++;response()},{renewed ->
+   kotlinx.coroutines.runBlocking {
+    persistSessionRotation(site,renewed,{state},{state=it},write={error("disk failed")},pause={})
+   }
+  })
+  assertTrue(fails {session.read(site,"/api/user/self")} is java.io.IOException)
+  assertEquals(1,refreshes)
+  assertEquals("new-token",state.sites.single().key)
+  assertTrue(state.sessionSaveErrors.containsKey(site.id))
+ }
  @Test fun successfulReadNeverRefreshes() {
   val session=AccountSession(site,{ _,_->"ok" },{ fail("unexpected refresh"); response() },{ fail("unexpected rotation") })
   assertEquals("ok",session.read(site,"/api/user/self"))

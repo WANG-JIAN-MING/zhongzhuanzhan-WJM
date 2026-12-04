@@ -170,6 +170,12 @@ private val MaterialThemeColorFallback=Color.Transparent
   BackupPanel(model,recoveryMode=true)
  } else {
  state.storageError?.let { Panel { Text(it) } }
+ if(state.sessionSaveErrors.isNotEmpty()) Panel {
+  state.sessionSaveErrors.forEach { (id,message) ->
+   Text("${state.sites.firstOrNull { it.id==id }?.name ?: "站点"}：$message")
+  }
+  OutlinedButton(onClick=model::retrySessionSave) { Text("重试保存") }
+ }
  when(tab) {
  0 -> if(state.sites.isNotEmpty()) QuotaOverview(state, onOpenUsageLogs = openUsageLogs) else Panel {
   Text("尚未添加站点",style=MaterialTheme.typography.titleLarge)

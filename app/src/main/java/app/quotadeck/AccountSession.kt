@@ -166,7 +166,7 @@ internal fun requestSessionRenewal(site: Site): SessionResponse {
 }
 
 // Compare the full snapshot so an in-flight request cannot overwrite an edit, deletion
-// or restore. The caller writes this list to Vault before publishing it in AppState.
+// or restore. The caller retains the newest rotation and tracks pending Vault writes.
 internal fun renewedSites(sites: List<Site>, expected: Site, renewed: Site): List<Site>? {
  if(sites.none { it==expected }) return null
  require(expected.id==renewed.id && expected.url==renewed.url)
